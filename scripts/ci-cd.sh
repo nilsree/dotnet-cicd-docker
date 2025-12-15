@@ -341,6 +341,36 @@ restart_dotnet_app() {
     fi
 }
 
+# Function to prune old backups
+prune_backups() {
+    local max_backups=5
+    
+    # Check if there are any backups
+    if ls -d "${APP_DIR}.backup."* 1> /dev/null 2>&1; then
+        # Get list of backups sorted by name (oldest first)
+        local backups=$(ls -d "${APP_DIR}.backup."* | sort)
+        local count=$(echo "$backups" | wc -l)
+        
+        if [ "$count" -gt "$max_backups" ]; then
+            log "Found $count backups, pruning to keep last $max_backups..."
+            
+            # Calculate how many to delete
+            local num_to_delete=$((count - max_backups))
+            
+            # Get the list of backups to delete (the oldest ones)
+            local to_delete=$(echo "$backups" | head -n "$num_to_delete")
+            
+            # Delete them
+            echo "$to_delete" | while read -r backup_dir; do
+                if [ -n "$backup_dir" ]; then
+                    log "Removing old backup: $backup_dir"
+                    rm -rf "$backup_dir"
+                fi
+            done
+        fi
+    fi
+}
+
 # Function to perform deployment
 deploy_update() {
     local repo="$1"
@@ -353,6 +383,9 @@ deploy_update() {
     if [ -d "$APP_DIR" ]; then
         log "Creating backup of current application..."
         cp -r "$APP_DIR" "${APP_DIR}.backup.$(date +%Y%m%d_%H%M%S)"
+        
+        # Prune old backups
+        prune_backups
     fi
     
     # Download new version
@@ -420,11 +453,12 @@ main() {
                 log "New commit detected: $latest_commit (was: $last_commit)"
                 
                 # Perform deployment
-                if deploy_update "$GITHUB_REPO" "$GITHUB_BRANCH" "$latest_commit"; then
-                    last_commit="$latest_commit"
-                    log "Successfully deployed commit: $latest_commit"
-                else
-                    log "ERROR: Deployment failed for commit: $latest_commit"
+                deploy_update "$GITHUB_REPO" "$GITHUB_BRANCH" "$latest_commit"
+                
+                # Always update last_commit from file to ensure we have the latest state
+                # This prevents loops if deployment failed but download succeeded (and file was updated)
+                if [ -f "$LAST_COMMIT_FILE" ]; then
+                    last_commit=$(cat "$LAST_COMMIT_FILE")
                 fi
             else
                 log "No new commits detected (current: $latest_commit)"
