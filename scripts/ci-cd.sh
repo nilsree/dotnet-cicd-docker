@@ -305,13 +305,29 @@ restart_dotnet_app() {
     # Find the main DLL file (prioritize main app over TestApp fallback)
     local dll_file=""
     
-    # Look for main application DLL first
-    for dll in ProjectDashboard.dll *.dll; do
-        if [ -f "$dll" ] && [ "$dll" != "TestApp.dll" ]; then
-            dll_file="$dll"
-            break
+    # Look for .runtimeconfig.json files which indicate the main executable
+    for config_file in *.runtimeconfig.json; do
+        if [ -f "$config_file" ]; then
+            # Extract the base name (remove .runtimeconfig.json)
+            local base_name="${config_file%.runtimeconfig.json}"
+            local candidate_dll="${base_name}.dll"
+            
+            if [ -f "$candidate_dll" ]; then
+                dll_file="$candidate_dll"
+                break
+            fi
         fi
     done
+    
+    # Look for main application DLL first if no runtimeconfig found
+    if [ -z "$dll_file" ]; then
+        for dll in *.dll; do
+            if [ -f "$dll" ] && [ "$dll" != "TestApp.dll" ]; then
+                dll_file="$dll"
+                break
+            fi
+        done
+    fi
     
     # Fallback to any DLL if no main app found
     if [ -z "$dll_file" ]; then

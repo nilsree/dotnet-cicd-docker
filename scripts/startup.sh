@@ -182,7 +182,18 @@ while true; do
             APP_DLL=$(find_app_dll)
             if [ -n "$APP_DLL" ]; then
                 echo "Restarting .NET application: $APP_DLL"
-                dotnet "$APP_DLL" &
+                
+                # Change to the correct directory based on where the DLL is located
+                if [[ "$APP_DLL" == fallback/* ]]; then
+                    cd /app/fallback
+                    # Remove the fallback/ prefix from the DLL name
+                    local dll_name=$(basename "$APP_DLL")
+                    dotnet "$dll_name" &
+                else
+                    cd /app
+                    dotnet "$APP_DLL" &
+                fi
+                
                 DOTNET_PID=$!
             else
                 echo "ERROR: Cannot restart - no application DLL found"
