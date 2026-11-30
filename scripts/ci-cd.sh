@@ -9,6 +9,9 @@ GITHUB_BRANCH="${GITHUB_BRANCH:-main}"
 POLL_INTERVAL="${POLL_INTERVAL:-60}"  # seconds
 BUILD_SCRIPT="${BUILD_SCRIPT:-deploy.sh}"
 ENABLE_AUTO_BUILD="${ENABLE_AUTO_BUILD:-true}"
+MAX_BACKUPS="${MAX_BACKUPS:-5}"  # copies of /app kept from earlier deploys (0 = none)
+LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-7}"  # days of /var/log/dotnet.log kept (0 = no rotation)
+APP_LOG="/var/log/dotnet.log"
 APP_DIR="/app"
 TEMP_DIR="/tmp/github-deploy"
 LAST_COMMIT_FILE="/app/.last_commit"
@@ -338,7 +341,7 @@ restart_dotnet_app() {
         log "Starting .NET application: $dll_file"
         
         # Start with better process isolation to prevent container restart
-        nohup dotnet "$dll_file" > /var/log/dotnet.log 2>&1 < /dev/null &
+        nohup dotnet "$dll_file" >> "$APP_LOG" 2>&1 < /dev/null &
         local new_pid=$!
         
         # Verify process started successfully
@@ -359,13 +362,19 @@ restart_dotnet_app() {
 
 # Function to prune old backups
 prune_backups() {
-    local max_backups=5
+    local max_backups="$MAX_BACKUPS"
     
     # Check if there are any backups
     if ls -d "${APP_DIR}.backup."* 1> /dev/null 2>&1; then
         # Get list of backups sorted by name (oldest first)
         local backups=$(ls -d "${APP_DIR}.backup."* | sort)
         local count=$(echo "$backups" | wc -l)
+        
+        if [ "$max_backups" -eq 0 ] 2>/dev/null; then
+            log "MAX_BACKUPS=0, removing all backups"
+            echo "$backups" | xargs -r rm -rf
+            return 0
+        fi
         
         if [ "$count" -gt "$max_backups" ]; then
             log "Found $count backups, pruning to keep last $max_backups..."
@@ -387,6 +396,27 @@ prune_backups() {
     fi
 }
 
+# Function to rotate the application log once a day: yesterday's log is gzipped to
+# dotnet.log.YYYY-MM-DD.gz and logs older than LOG_RETENTION_DAYS are deleted. The app
+# writes with O_APPEND (>>), so truncating the file in place is safe while it runs.
+LAST_ROTATE_DAY=""
+rotate_app_log() {
+    [ "$LOG_RETENTION_DAYS" -gt 0 ] 2>/dev/null || return 0
+    local today=$(date +%Y-%m-%d)
+    if [ -z "$LAST_ROTATE_DAY" ]; then
+        # First run: use the log's own date, so a restart does not rotate
+        LAST_ROTATE_DAY=$([ -f "$APP_LOG" ] && date -r "$APP_LOG" +%Y-%m-%d || echo "$today")
+    fi
+    [ "$today" = "$LAST_ROTATE_DAY" ] && return 0
+    if [ -s "$APP_LOG" ]; then
+        local target="${APP_LOG}.${LAST_ROTATE_DAY}"
+        cp "$APP_LOG" "$target" && : > "$APP_LOG" && gzip -f "$target"
+        log "Rotated application log to ${target}.gz"
+    fi
+    LAST_ROTATE_DAY="$today"
+    find "$(dirname "$APP_LOG")" -maxdepth 1 -name "$(basename "$APP_LOG").*" -mtime +"$((LOG_RETENTION_DAYS - 1))" -delete
+}
+
 # Function to perform deployment
 deploy_update() {
     local repo="$1"
@@ -396,7 +426,7 @@ deploy_update() {
     log "Starting deployment for commit: $commit_hash"
     
     # Backup current application
-    if [ -d "$APP_DIR" ]; then
+    if [ -d "$APP_DIR" ] && [ "$MAX_BACKUPS" != "0" ]; then
         log "Creating backup of current application..."
         cp -r "$APP_DIR" "${APP_DIR}.backup.$(date +%Y%m%d_%H%M%S)"
         
@@ -460,6 +490,8 @@ main() {
         log "Last known commit: $last_commit"
     fi
     
+    log "Backups kept: $MAX_BACKUPS, log retention: ${LOG_RETENTION_DAYS} days"
+    
     while true; do
         # Get latest commit from GitHub
         local latest_commit=$(get_latest_commit "$GITHUB_REPO" "$GITHUB_BRANCH")
@@ -483,6 +515,8 @@ main() {
             log "ERROR: Could not fetch latest commit from GitHub - skipping deployment"
             # Don't attempt deployment if we can't get commit hash
         fi
+        
+        rotate_app_log
         
         # Wait before next poll
         sleep "$POLL_INTERVAL"

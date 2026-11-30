@@ -98,6 +98,8 @@ services:
 | `POLL_INTERVAL` | Check interval in seconds | `60` | No |
 | `BUILD_SCRIPT` | Custom build script name | `deploy.sh` | No |
 | `ENABLE_AUTO_BUILD` | Enable automatic building | `true` | No |
+| `MAX_BACKUPS` | Copies of `/app` kept from earlier deploys (`0` = none) | `5` | No |
+| `LOG_RETENTION_DAYS` | Days of `/var/log/dotnet.log` kept, rotated daily to `dotnet.log.YYYY-MM-DD.gz` (`0` = no rotation) | `7` | No |
 | `ASPNETCORE_URLS` | ASP.NET Core URLs | `http://+:8080` | No |
 
 ## 🔧 Advanced Usage
